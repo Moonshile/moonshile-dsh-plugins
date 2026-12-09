@@ -4,9 +4,10 @@
  * Two kinds of "delete the last thing" are supported:
  *
  * 1. Soft-delete the last *user turn* (the shipped mechanism): inside the
- *    agent's serialized idle maintenance phase the service appends one
- *    `user/message` surface replacement that shadows the target user message
- *    and every later surface node (its model responses) up to the log tail.
+ *    agent's serialized idle maintenance phase the service appends one empty
+ *    `developer/message` surface replacement that shadows the target user
+ *    message and every later surface node (its model responses) up to the log
+ *    tail. The empty marker derives to no message in later model requests.
  *    Durable history is never rewritten — deleted content stops entering
  *    future model context while the original events stay in the log.
  *
@@ -36,9 +37,10 @@ import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { z } from "zod";
 import {
 	collectDeletedMessages,
-	deletionMarkerMessage,
+	deletionMarkerEvent,
 	findTailDeletionTarget,
-	newestDeletable
+	newestDeletable,
+	visibleLegacyDeletionMarkers
 } from "./core.js";
 
 const GROUP = "lastTurnDelete";
@@ -155,6 +157,7 @@ class LastTurnDeleteService extends TypertRemoteService {
 	async resolveInspection(sessionId) {
 		const live = this.ctx.agents.get(sessionId);
 		if (live !== void 0) {
+			await this.upgradeLiveDeletionMarkers(live);
 			return {
 				sessionId,
 				header: live.session.header,
@@ -200,6 +203,46 @@ class LastTurnDeleteService extends TypertRemoteService {
 		return this.table;
 	}
 
+	/** Current legacy marker seqs from one consistent live-session snapshot. */
+	legacyMarkerSeqs(session) {
+		return visibleLegacyDeletionMarkers(session.snapshotEvents(), session.surface.nodes);
+	}
+
+	/**
+	 * Replace every visible textual marker one-for-one with an empty developer
+	 * marker. The original events stay durable, and the original marker still
+	 * supplies collectDeletedMessages with the deleted user turn.
+	 * @returns number of upgraded markers; zero means no flush is needed.
+	 */
+	appendLegacyMarkerUpgrades(session) {
+		const seqs = this.legacyMarkerSeqs(session);
+		for (const seq of seqs) {
+			const marker = deletionMarkerEvent(randomUUID());
+			session.append(marker.type, marker.data, {
+				surfaceOp: { op: "replace", startSeq: seq, endSeq: seq },
+				sourceEventSeqs: [seq]
+			});
+		}
+		return seqs.length;
+	}
+
+	/** Upgrade old markers when a live agent is idle; never interrupt a turn. */
+	async upgradeLiveDeletionMarkers(agent) {
+		if (agent.status === "running" || this.legacyMarkerSeqs(agent.session).length === 0) return;
+		let task;
+		try {
+			task = agent.runMaintenance(async () => {
+				if (this.appendLegacyMarkerUpgrades(agent.session) === 0) return;
+				await this.ctx.sessions.flush(agent.session);
+			});
+		} catch {
+			// Another driver or maintenance task owns the agent. A later tail /
+			// deleted inspection retries once it becomes idle.
+			return;
+		}
+		await task;
+	}
+
 	/**
 	 * Soft-delete the current tail user turn.
 	 * The agent must own the session and be idle; the call runs inside
@@ -221,6 +264,7 @@ class LastTurnDeleteService extends TypertRemoteService {
 		try {
 			task = agent.runMaintenance(async () => {
 				const session = agent.session;
+				this.appendLegacyMarkerUpgrades(session);
 				const target = findTailDeletionTarget(
 					session.surface.nodes,
 					(seq) => session.eventAt(seq) ?? null,
@@ -235,8 +279,8 @@ class LastTurnDeleteService extends TypertRemoteService {
 						currentMessageId: target.currentMessageId
 					});
 				}
-				const marker = deletionMarkerMessage(randomUUID());
-				session.append("user/message", marker, {
+				const marker = deletionMarkerEvent(randomUUID());
+				session.append(marker.type, marker.data, {
 					surfaceOp: { op: "replace", startSeq: target.startSeq, endSeq: target.endSeq },
 					sourceEventSeqs: target.shadowedSeqs
 				});

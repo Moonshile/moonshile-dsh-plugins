@@ -48,16 +48,16 @@ dsh plugin --profile web add dsh-last-turn-delete
 宿主（lib/index.js，lastTurnDelete Remote 服务）
   delete            agent.runMaintenance（仅空闲、与 driver 串行）
                     session.surface.nodes → 最后一个 on-surface 用户消息
-                    session.append("user/message", marker, {
+                    session.append("developer/message", 空 marker, {
                       surfaceOp: { op: "replace", start, end },
                       sourceEventSeqs: shadowed
-                    }) + ctx.sessions.flush()   ← 该段离开 surface
+                    }) + ctx.sessions.flush()   ← 该段被空占位替换
   deleteCompact     最新失败 /compact 组 → 侧表记录
-  tail              最新可删项 + agent running 标志
-  deleted           已删除消息 + 已遗忘的 compact id
+  tail / deleted    空闲时先把旧版文字占位一对一升级为空占位，再返回：
+                    最新可删项 + running / 已删除消息 + 已遗忘 compact id
 ```
 
-宿主权威结果通过 `lastTurnDelete/tail` 回传：最新可删项（`{kind: "message", messageId}` / `{kind: "compact", commandId}` / `{kind: null}`）外加 `running`。纯选取逻辑在 `lib/core.js`（有单测、不依赖 DSH 运行时）；标记/用户消息载荷使用插件自己的 `source` 身份，因此不会把 compact 检查点误判为删除。按钮与气泡全部使用创建节点上的内联样式——注入的 `<style>` 由宿主模块系统接管、不可依赖。
+宿主权威结果通过 `lastTurnDelete/tail` 回传：最新可删项（`{kind: "message", messageId}` / `{kind: "compact", commandId}` / `{kind: null}`）外加 `running`。占位使用空内容的 `developer/message`：它保留 surface 的替换关系，但 DSH 派生模型输入时会将其过滤，因此占位自身不会成为后续指令。早期版本写入的文字 `user/message` 占位仍用于恢复删除记录，并会在 live agent 空闲时通过新的事件一对一替换为空占位，原始日志不改写。纯选取与标记逻辑在 `lib/core.js`（不依赖 DSH 运行时）；测试通过真实 Session 折叠与派生路径验证模型上下文。标记使用插件自己的 `source` 身份，因此不会把 compact 检查点误判为删除。按钮与气泡全部使用创建节点上的内联样式——注入的 `<style>` 由宿主模块系统接管、不可依赖。
 
 ## 兼容性
 
@@ -69,7 +69,7 @@ DeepSeek Harness **0.1.5-rc.1+** 与 **0.2.0-rc.x**（`peerDependencies` 同时�
 
 ```bash
 pnpm install
-pnpm test     # node:test 纯函数测试，不依赖 DSH 运行时
+pnpm test     # node:test：纯逻辑 + 真实 Session surface / 模型消息派生回归测试
 ```
 
 ## 发布

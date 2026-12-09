@@ -4,13 +4,14 @@
  * Everything here is a plain function over the durable Session event log so
  * it can be unit-tested without a DSH host:
  *
- * - {@link isDeleteMarker}  recognizes the marker user/message this plugin
- *   appends as a surface replacement when a turn is deleted.
+ * - {@link isDeleteMarker}  recognizes the empty developer/message marker this
+ *   plugin appends as a surface replacement when a turn is deleted, plus the
+ *   textual user/message markers written by earlier releases.
  * - {@link findTailDeletionTarget} computes the *current* deletable tail:
  *   the last on-surface `user/message` whose `source.kind === 'user'`.
  * - {@link collectDeletedMessages} re-derives every deleted user message id
- *   from the log (each marker replacement's shadowed span contains exactly
- *   one genuine user message — the one the deletion removed).
+ *   from the log (original markers identify the deleted turn; one-for-one
+ *   legacy-upgrade markers add no extra deletion).
  * - {@link collectFailedCompactionGroups} / {@link newestDeletable} decide the
  *   host-authoritative deletable tail: the last on-surface user message, or a
  *   failed `/compact` card that sits after it (failed compactions are not
@@ -29,7 +30,7 @@
 export const PKG_NAME = "dsh-last-turn-delete";
 
 /**
- * The marker user/message's source identity. The chat transcript folds only
+ * The deletion marker's source identity. The chat transcript folds only
  * append-surface user messages, so this replacement never renders a row; it
  * only occupies the surface slot where the deleted turn used to be.
  *
@@ -53,10 +54,36 @@ export function deletionMarkerSource() {
 }
 
 /**
- * Whether an event is one of this plugin's deletion markers: a
- * `user/message` surface replacement carrying the plugin's source identity.
+ * Return the producer source of a supported deletion-marker event.
+ * Current markers are empty developer messages, which occupy a surface slot
+ * but derive to no LLM message. Legacy user messages are read for migration.
+ */
+function deletionMarkerEventSource(event) {
+	if (event.type === "developer/message") {
+		const message = event.data?.message;
+		if (message?.role !== "developer" || !Array.isArray(message.content) || message.content.length !== 0) return null;
+		return message.source;
+	}
+	if (event.type === "user/message") return event.data?.source;
+	return null;
+}
+
+/** Whether a source object belongs to this plugin, including legacy wrappers. */
+function isDeletionMarkerSource(source) {
+	if (source === null || typeof source !== "object") return false;
+	if (source.kind === `plugin:${PKG_NAME}`) return true;
+	if (source.kind !== "plugin") return false;
+	if (source.plugin === PKG_NAME) return true;
+	return source.name === PKG_NAME && source.operation === "delete";
+}
+
+/**
+ * Whether an event is one of this plugin's deletion markers: a surface
+ * replacement carrying the plugin's source identity. Current markers are
+ * empty `developer/message` events; earlier releases wrote textual
+ * `user/message` events, which remain recognizable so they can be upgraded.
  *
- * Three shapes exist across the logs this plugin may read:
+ * Three source shapes exist across the logs this plugin may read:
  *
  * 1. `{ kind: "plugin:<package name>" }` — what it writes today, and what the
  *    v3→v4 migration produces from shape 2;
@@ -75,15 +102,22 @@ export function deletionMarkerSource() {
  */
 export function isDeleteMarker(event) {
 	if (event === null || typeof event !== "object") return false;
-	if (event.type !== "user/message") return false;
 	const op = event.surfaceOp;
 	if (op === null || typeof op !== "object" || op.op !== "replace") return false;
-	const source = event.data?.source;
-	if (source === null || typeof source !== "object") return false;
-	if (source.kind === `plugin:${PKG_NAME}`) return true;
-	if (source.kind !== "plugin") return false;
-	if (source.plugin === PKG_NAME) return true;
-	return source.name === PKG_NAME && source.operation === "delete";
+	return isDeletionMarkerSource(deletionMarkerEventSource(event));
+}
+
+/**
+ * Locate legacy textual user-message markers that still occupy the current
+ * surface. Each can be replaced one-for-one by an empty developer marker;
+ * already upgraded markers and markers shadowed by later deletions are omitted.
+ * @param events - durable events in seq order.
+ * @param nodes - current surface node seqs.
+ * @returns legacy marker seqs in surface order.
+ */
+export function visibleLegacyDeletionMarkers(events, nodes) {
+	if (!Array.isArray(events) || !Array.isArray(nodes)) return [];
+	return nodes.filter((seq) => events[seq]?.type === "user/message" && isDeleteMarker(events[seq]));
 }
 
 /**
@@ -136,10 +170,10 @@ export function findTailDeletionTarget(nodes, eventAt, requestedMessageId) {
 /**
  * Re-derive every deleted user message from a full durable event log.
  *
- * Each deletion marker replacement shadows one span; the span contains
- * exactly one genuine (`source.kind === "user"`) `user/message` — the deleted
- * prompt. Later deletions shadow later tails that may already include
- * earlier markers, so each marker still yields its own deleted message.
+ * An original deletion marker shadows a span containing one genuine
+ * (`source.kind === "user"`) `user/message` — the deleted prompt. Later
+ * deletions may include earlier markers in their spans. A legacy-upgrade
+ * marker shadows only an earlier marker, so it contributes no extra deletion.
  * @param events - durable events in seq order.
  * @returns deleted user messages sorted by seq: `{ messageId, seq }`.
  */
@@ -160,7 +194,7 @@ export function collectDeletedMessages(events) {
 				messageId: inner.data.id,
 				seq: inner.seq
 			});
-			break; // one genuine user message per deleted span
+			break; // at most one genuine user message per marker span
 		}
 	}
 	found.sort((left, right) => left.seq - right.seq);
@@ -168,22 +202,27 @@ export function collectDeletedMessages(events) {
 }
 
 /**
- * Build the marker `user/message` that replaces a deleted turn on the
- * surface. Its content is a short note (the fold derives the replacement
- * into the model surface; durable payloads are never removed).
+ * Build the empty developer message that replaces a deleted turn on the
+ * surface. DSH derives empty developer messages to `null`, so the marker
+ * preserves replacement topology without becoming an instruction in the next
+ * model request. Durable payloads are never removed.
  * @param messageId - new message id for the marker.
- * @param text - optional marker text; defaults to a bilingual note.
  * @returns the marker message payload.
  */
-export function deletionMarkerMessage(messageId, text) {
+export function deletionMarkerMessage(messageId) {
 	return {
-		role: "user",
+		role: "developer",
 		id: messageId,
-		content: [{
-			type: "text",
-			text: text ?? "（本条消息及其全部回复已被用户删除，请忽略 / This message and all its replies were deleted by the user — please ignore）"
-		}],
+		content: [],
 		source: deletionMarkerSource()
+	};
+}
+
+/** Wrap a marker payload with its durable Session event type and data shape. */
+export function deletionMarkerEvent(messageId) {
+	return {
+		type: "developer/message",
+		data: { message: deletionMarkerMessage(messageId) }
 	};
 }
 

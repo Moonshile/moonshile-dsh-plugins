@@ -1,15 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { deriveEventMessage, foldSurface, Session } from "@deepseek-ai/dsh-session";
 import {
 	PKG_NAME,
-	deletionMarkerMessage,
+	deletionMarkerEvent,
 	deletionMarkerSource,
 	isDeleteMarker,
 	findTailDeletionTarget,
 	collectDeletedMessages,
 	currentTailUserMessage,
 	collectFailedCompactionGroups,
-	newestDeletable
+	newestDeletable,
+	visibleLegacyDeletionMarkers
 } from "./core.js";
 
 /** Minimal durable user message event. */
@@ -44,17 +46,28 @@ function assistantMessage(seq, turn = 1, step = 1) {
 
 /** One deletion marker replacement event (as appended by this plugin). */
 function deletionMarker(seq, startSeq, endSeq, shadowedSeqs) {
+	const marker = deletionMarkerEvent(`marker-${seq}`);
 	return {
-		type: "user/message",
+		type: marker.type,
 		seq,
 		time: 0,
-		data: deletionMarkerMessage(`marker-${seq}`),
-		surfaceOp: { op: "replace", start: startSeq, end: endSeq },
+		data: marker.data,
+		surfaceOp: { op: "replace", startSeq, endSeq },
 		sourceEventSeqs: [...shadowedSeqs]
 	};
 }
 
-/** Wrap one marker message payload as the durable replacement event. */
+/** Textual user-message marker written by releases before the context fix. */
+function legacyMarkerMessage(id, source = deletionMarkerSource()) {
+	return {
+		role: "user",
+		id,
+		content: [{ type: "text", text: "deleted" }],
+		source
+	};
+}
+
+/** Wrap one legacy marker message payload as the durable replacement event. */
 function eventFor(marker) {
 	return {
 		type: "user/message",
@@ -146,15 +159,65 @@ test("collectDeletedMessages: ignores compaction checkpoints (different source)"
 	assert.deepEqual(collectDeletedMessages(events), []);
 });
 
+test("deletion marker occupies the surface without entering the next model context", () => {
+	const session = Session.create("deletion-context-test");
+	const old = userMessage(0, "old");
+	session.append(old.type, old.data, { surfaceOp: "append" });
+	const marker = deletionMarkerEvent("delete-marker");
+	session.append(marker.type, marker.data, {
+		surfaceOp: { op: "replace", startSeq: 0, endSeq: 0 },
+		sourceEventSeqs: [0]
+	});
+	const next = userMessage(2, "new");
+	session.append(next.type, next.data, { surfaceOp: "append" });
+	assert.deepEqual(session.surface.nodes, [1, 2]);
+	assert.deepEqual(session.deriveMessages().map((message) => message.id), ["new"]);
+});
+
+test("legacy textual markers can be replaced without changing deletion history", () => {
+	const legacy = eventFor(legacyMarkerMessage("legacy-marker"));
+	legacy.seq = 1;
+	legacy.surfaceOp = { op: "replace", startSeq: 0, endSeq: 0 };
+	legacy.sourceEventSeqs = [0];
+	const events = [userMessage(0, "old"), legacy, userMessage(2, "new")];
+	assert.deepEqual(visibleLegacyDeletionMarkers(events, foldSurface(events).nodes), [1]);
+
+	const upgrade = deletionMarkerEvent("upgrade-marker");
+	events.push({
+		type: upgrade.type,
+		seq: 3,
+		time: 0,
+		data: upgrade.data,
+		surfaceOp: { op: "replace", startSeq: 1, endSeq: 1 },
+		sourceEventSeqs: [1]
+	});
+	const surface = foldSurface(events);
+	assert.deepEqual(surface.nodes, [3, 2]);
+	assert.deepEqual(visibleLegacyDeletionMarkers(events, surface.nodes), []);
+	const visible = surface.nodes
+		.map((seq) => deriveEventMessage(events[seq], surface.projectedMessages))
+		.filter((message) => message !== null);
+	assert.deepEqual(visible.map((message) => message.id), ["new"]);
+	assert.deepEqual(collectDeletedMessages(events), [{ messageId: "old", seq: 0 }]);
+});
+
 test("isDeleteMarker / marker message identity round-trip", () => {
-	const marker = deletionMarkerMessage("m1");
-	assert.equal(marker.role, "user");
+	const marker = deletionMarkerEvent("m1");
+	assert.equal(marker.type, "developer/message");
+	assert.equal(marker.data.message.role, "developer");
+	assert.deepEqual(marker.data.message.content, []);
 	// The producer-owned source kind: format v4 (DSH 0.2) refuses the retired
 	// `{ kind: "plugin", plugin }` wrapper at encode time, and the v3→v4
 	// migration rewrites that wrapper to exactly this spelling.
-	assert.deepEqual(marker.source, { kind: `plugin:${PKG_NAME}` });
+	assert.deepEqual(marker.data.message.source, { kind: `plugin:${PKG_NAME}` });
 	assert.deepEqual(deletionMarkerSource(), { kind: `plugin:${PKG_NAME}` });
-	assert.equal(isDeleteMarker(eventFor(marker)), true);
+	assert.equal(isDeleteMarker({
+		type: marker.type,
+		data: marker.data,
+		surfaceOp: { op: "replace", startSeq: 0, endSeq: 0 },
+		sourceEventSeqs: [0]
+	}), true);
+	assert.equal(isDeleteMarker(eventFor(legacyMarkerMessage("legacy"))), true);
 	assert.equal(isDeleteMarker({ type: "user/message", surfaceOp: "append", data: userMessage(0, "u1").data }), false);
 	assert.equal(isDeleteMarker({ type: "compaction/summary", surfaceOp: { op: "replace", start: 0, end: 0 }, data: {} }), false);
 });
@@ -164,8 +227,8 @@ test("isDeleteMarker: recognizes the pre-v4 wrapper the v3→v4 migration rewrit
 	// turns it into `plugin:<pkg>` (dropping `plugin`), so a marker read after an
 	// upgrade arrives as v4Marker. Both spellings must count — otherwise the
 	// deleted turns reappear after upgrading.
-	const legacy = { ...eventFor(deletionMarkerMessage("m2")), data: { ...deletionMarkerMessage("m2"), source: { kind: "plugin", plugin: PKG_NAME } } };
-	const v4Marker = { ...eventFor(deletionMarkerMessage("m3")), data: { ...deletionMarkerMessage("m3"), source: { kind: `plugin:${PKG_NAME}` } } };
+	const legacy = eventFor(legacyMarkerMessage("m2", { kind: "plugin", plugin: PKG_NAME }));
+	const v4Marker = eventFor(legacyMarkerMessage("m3"));
 	assert.equal(isDeleteMarker(legacy), true);
 	assert.equal(isDeleteMarker(v4Marker), true);
 	// Same id-less identity for another package is not this plugin's marker.

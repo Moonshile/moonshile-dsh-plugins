@@ -48,16 +48,16 @@ browser (client half)
 host (lib/index.js, lastTurnDelete Remote service)
   delete            agent.runMaintenance (idle-only, serialized with the driver)
                     session.surface.nodes → last on-surface user message
-                    session.append("user/message", marker, {
+                    session.append("developer/message", empty marker, {
                       surfaceOp: { op: "replace", start, end },
                       sourceEventSeqs: shadowed
-                    }) + ctx.sessions.flush()   ← the span leaves the surface
+                    }) + ctx.sessions.flush()   ← an empty marker replaces the span
   deleteCompact     newest failed /compact group → sidecar record
-  tail              newest deletable item + agent running flag
-  deleted           previously deleted messages + forgotten compact ids
+  tail / deleted    while idle, first upgrade legacy textual markers one-for-one,
+                    then return the newest deletable item + running / deleted ids
 ```
 
-Host-authoritative answers travel back over `lastTurnDelete/tail`: the newest deletable item (`{kind: "message", messageId}` / `{kind: "compact", commandId}` / `{kind: null}`) plus `running`. Pure selection logic lives in `lib/core.js` (unit-tested, no DSH runtime dependency); the marker/user-message payloads use the plugin's own `source` identity so compaction checkpoints are never mistaken for deletions. All button/popover styling is inline on created nodes — injected `<style>` blocks are managed by the host module system and cannot be relied on.
+Host-authoritative answers travel back over `lastTurnDelete/tail`: the newest deletable item (`{kind: "message", messageId}` / `{kind: "compact", commandId}` / `{kind: null}`) plus `running`. The marker is an empty `developer/message`: it preserves surface replacement topology, but DSH filters it while deriving model input, so the marker itself never becomes a later instruction. Textual `user/message` markers written by early releases still restore deletion history and are replaced one-for-one by append-only upgrade events when the live agent is idle; durable logs are not rewritten. Pure selection and marker logic lives in `lib/core.js` with no DSH runtime dependency, while tests exercise the real Session fold and message-derivation path. The marker uses the plugin's own `source` identity so compaction checkpoints are never mistaken for deletions. All button/popover styling is inline on created nodes — injected `<style>` blocks are managed by the host module system and cannot be relied on.
 
 ## Compatibility
 
@@ -69,7 +69,7 @@ Session format **v3 and v4**. The marker's message source is the producer-owned 
 
 ```bash
 pnpm install
-pnpm test     # node:test pure-function tests, no DSH runtime dependency
+pnpm test     # node:test: pure logic + real Session surface/model-derivation regressions
 ```
 
 ## Publishing

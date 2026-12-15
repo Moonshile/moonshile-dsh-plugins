@@ -1,8 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Session } from "@deepseek-ai/dsh-session";
 import { collectDeletedMessages, deletionMarkerSource } from "./core.js";
 import { LastTurnDeleteService } from "./index.js";
+
+/** `Session` moved to @deepseek-ai/dsh-session-store in dsh 0.3.0 (same as foldSurface). */
+const { Session } = await (async () => {
+	try {
+		const store = await import("@deepseek-ai/dsh-session-store");
+		if (typeof store.Session === "function") return store;
+	} catch { /* 0.2.x: not installed */ }
+	return import("@deepseek-ai/dsh-session");
+})();
 
 function appendUser(session, id, text = `message ${id}`) {
 	session.append("user/message", {

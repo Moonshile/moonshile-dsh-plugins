@@ -14,13 +14,13 @@ importers:
         specifier: ^4.0.4
         version: 4.0.4
       '@deepseek-ai/dsh-session':
-        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2
+        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2 || ^0.3.0-rc.1
         version: 0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-scope@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-invariants@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)))
       '@deepseek-ai/dsh-storage-domain':
-        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2
+        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2 || ^0.3.0-rc.1
         version: 0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-invariants@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4))(@deepseek-ai/dsh-storage@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4))
       '@deepseek-ai/dsh-typert-protocol':
-        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2
+        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2 || ^0.3.0-rc.1
         version: 0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)
       zod:
         specifier: ^4.4.3
@@ -35,13 +35,13 @@ importers:
   plugins/dsh-web-direct:
     dependencies:
       '@deepseek-ai/dsh-credentials':
-        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2
+        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2 || ^0.3.0-rc.1
         version: 0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-invariants@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4))
       '@deepseek-ai/dsh-web':
-        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2
+        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2 || ^0.3.0-rc.1
         version: 0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-llm@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4))
       '@deepseek-ai/dsh-web-fetch-http':
-        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2
+        specifier: ^0.1.5-rc.1 || ^0.2.0-rc.2 || ^0.3.0-rc.1
         version: 0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-http-proxy@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4))(@deepseek-ai/dsh-timeout@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4))(@deepseek-ai/dsh-web@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-llm@0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)))
       undici:
         specifier: ^8.10.0

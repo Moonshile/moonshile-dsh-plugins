@@ -31,7 +31,6 @@
  */
 import { randomUUID } from "node:crypto";
 import { Service } from "@deepseek-ai/cordis";
-import { foldSurface } from "@deepseek-ai/dsh-session";
 import { defineDomain, domainTable } from "@deepseek-ai/dsh-storage-domain";
 import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { z } from "zod";
@@ -42,6 +41,27 @@ import {
 	newestDeletable,
 	visibleLegacyDeletionMarkers
 } from "./core.js";
+
+/**
+ * `foldSurface` lives in `@deepseek-ai/dsh-session` up to dsh 0.2.x and moved
+ * to `@deepseek-ai/dsh-session-store` in 0.3.0 (where dsh-session no longer
+ * exports it). Both packages export the same function over the same signature,
+ * so resolve it at load time: 0.3.0 first, then the legacy home. The
+ * `dsh-session-store` package does not exist on 0.2.x, so it cannot be
+ * declared as a peer (the compatibility gate rejects a peer range the runtime
+ * does not satisfy) — it is resolved dynamically instead.
+ */
+const foldSurface = await (async () => {
+	try {
+		const store = await import("@deepseek-ai/dsh-session-store");
+		if (typeof store.foldSurface === "function") return store.foldSurface;
+	} catch {
+		/* not installed: fall through to the 0.2.x home */
+	}
+	const session = await import("@deepseek-ai/dsh-session");
+	if (typeof session.foldSurface === "function") return session.foldSurface;
+	throw new Error("dsh-last-turn-delete: no foldSurface export found in @deepseek-ai/dsh-session-store or @deepseek-ai/dsh-session");
+})();
 
 const GROUP = "lastTurnDelete";
 const DOMAIN_NAME = "dsh_last_turn_delete";

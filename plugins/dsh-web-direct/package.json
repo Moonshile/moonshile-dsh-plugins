@@ -37,5 +37,14 @@
   },
   "scripts": {
     "test": "node --test lib/core.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Moonshile/moonshile-dsh-plugins.git",
+    "directory": "plugins/dsh-web-direct"
+  },
+  "homepage": "https://github.com/Moonshile/moonshile-dsh-plugins/tree/main/plugins/dsh-web-direct#readme",
+  "bugs": {
+    "url": "https://github.com/Moonshile/moonshile-dsh-plugins/issues"
   }
 }

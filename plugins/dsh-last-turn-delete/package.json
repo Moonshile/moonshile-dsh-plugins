@@ -53,5 +53,14 @@
   ],
   "scripts": {
     "test": "node --test lib/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Moonshile/moonshile-dsh-plugins.git",
+    "directory": "plugins/dsh-last-turn-delete"
+  },
+  "homepage": "https://github.com/Moonshile/moonshile-dsh-plugins/tree/main/plugins/dsh-last-turn-delete#readme",
+  "bugs": {
+    "url": "https://github.com/Moonshile/moonshile-dsh-plugins/issues"
   }
 }

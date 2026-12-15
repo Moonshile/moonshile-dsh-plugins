@@ -758,3 +758,246 @@ pnpm install --frozen-lockfile  # exit 0（CI 的安装步骤）
 2. **升级宿主**：`npm i -g @deepseek-ai/dsh@0.2.0-rc.2` → `dsh plugin --profile web install`；
    升级前按 §10 处理那 5 个 subagent 会话（可选），并按 §8 备份。
 3. **真机点一下**：删除按钮的浏览器交互（图标会走自绘兜底）、`responses-replay-fix` 对 zhongxin 的实际规整效果。
+
+---
+
+## 13. 复评：0.2.1-rc.2 → 0.2.1-rc.5（2026-10-30）
+
+`latest` 与 `next` 都已指向 **0.2.1-rc.5**；本机已装 0.2.1-rc.2、3080 上跑的就是它。
+
+### 结论：可以平滑升级，插件与 session 均无新增风险
+
+| 检查项 | rc.2 → rc.5 结果 |
+|---|---|
+| 版本性质 | 同一 minor 的 rc 补丁级（rc.2 → rc.3 → rc.4 → rc.5），`cordis` 仍 4.0.5、`schemastery` 仍 3.18.5 |
+| 包变化 | 305 → 307，仅新增 `dsh-client-ui-entry-customization`；无移除 |
+| Session format | 仍是 **v4**（未变） |
+| 插件闸门 `evaluatePluginCompatibility` | 仍在，逻辑未变 |
+| v4 source 准入（拒 `kind:"plugin"`） | 仍在 |
+| `settings.installSection` | 仍不存在（我方已改 entry config，不受影响） |
+| 我方依赖符号（foldSurface / defineDomain / Remote / WebError / HttpFetchProvider / credentialRef） | 全部存在 |
+| peer 范围 `^0.1.5-rc.1 \|\| ^0.2.0-rc.2` | 对 0.2.1-rc.5 判定 **true**，无需改插件 |
+| 四插件已在 npm 上 | 0.1.2 / 0.1.1 / 0.1.2 / 0.1.1，**代码零改动**即可 |
+
+实测（隔离 home + 发布版插件 + rc.5）：
+
+- `web --dump-config` stderr 为空，四个 bundle 全部入选，web seam 覆盖为 `http-direct` / `deepseek-direct`；
+- `dsh web` 启动无告警；客户端清单含 `dsh-last-turn-delete`；
+- 真实 v3 会话冷读：`lastTurnDelete/tail` → `{"kind":"message",...}`，`deleted` → 正确列出旧形态标记；
+- `web-direct` 在内核里注册并被选中，真实 `fetch https://example.com` → **200**；
+- 会话迁移干跑（750 个会话）：684 通过、66 失败，**失败类别与 rc.2 逐字相同**（61 个既有损坏 + 5 个 subagent turn 括号），新增失败 **0**。
+
+### ⚠️ 唯一必须先处理的：一份游离的 `~/.dsh/settings.yaml`
+
+现象：`~/.dsh/settings.yaml`（10-29 12:01 生成，3179 字节）与 `settings.yaml.imported` 并存。
+0.2 的 `dsh-settings` 在 boot 后会执行 `importLegacyDocument()`：把 `settings.yaml` 改名为 `.imported`，
+并把每个 section **写回 profile 的 `cordis.patch.yml`**。
+
+在副本上真启动 rc.5 验证，导入结果：
+
+| 项 | 导入前（当前生效） | 导入后 |
+|---|---|---|
+| `agent-default-model` | `opencode-go` / `deepseek-v4.1-flash` | **`deepseek-official` / `deepseek-flash`** |
+| `llm-pi-ai.providers` | 6 个（含 `opencode-go-self-defined`） | 未变（merge 而非覆盖）|
+
+即：**下次重启会把默认模型静默换成 `deepseek-official/deepseek-flash`**，并改掉 reasoningEffort。
+这与 rc.5 无关——**重启当前的 rc.2 也会发生**，属于既存隐患。`DEEPSEEK_API_KEY` 在 credentials 里存在，
+所以不会立刻报错，属于"静默换模型"而非"启动失败"。
+
+处置（升级前一步）：
+
+```bash
+cp ~/.dsh/settings.yaml ~/.dsh/settings.yaml.bak-$(date +%Y%m%d)
+mv ~/.dsh/settings.yaml ~/.dsh/settings.yaml.discarded   # 移走即可，profile patch 是权威配置
+```
+
+移走后确认：`grep -A3 agent-default-model ~/.dsh/profiles/web/cordis.patch.yml` 应保持 `opencode-go / deepseek-v4.1-flash`。
+
+### 升级步骤（rc.5）
+
+```bash
+# 0) 备份（本次已有 ~/.dsh-backup-20261017-233057，可复用；仍建议再备一份 settings 与 profile）
+cp -R ~/.dsh/profiles ~/.dsh/profiles.bak-$(date +%Y%m%d)
+# 1) 处理游离 settings.yaml（见上）
+# 2) 升级
+export PATH="/Users/duankaiqiang/.nvm/versions/node/v26.5.0/bin:$PATH"
+npm i -g @deepseek-ai/dsh@0.2.1-rc.5
+dsh --version                      # 期望 0.2.1-rc.5
+# 3) 组合冒烟（应无输出）
+dsh web --dump-config 2>&1 >/dev/null | grep -i "skipping\|did not activate"
+# 4) 重启（当前 3080 上的进程是旧代码，必须换进程）
+~/.dsh/restart-dsh-web.sh          # 或 kill 旧 pid 后重新 dsh web
+# 5) 升级后验收
+grep -A3 agent-default-model ~/.dsh/profiles/web/cordis.patch.yml   # 模型未被改
+ls ~/.dsh/settings.yaml 2>/dev/null || echo "settings.yaml 已被导入并移走（正常）"
+```
+
+原生模块：本次 npm 仍提示 `node-pty`/`koffi` 等构建脚本未批准，但 rc.2 → rc.5 是就地升级，
+已存在的预编译产物仍在（`node-pty` 可正常 require），未出现缺模块。
+
+---
+
+## 14. 复评：0.2.1-rc.5 → 0.2.2-rc.1（2026-11-09）
+
+`latest` / `next` 都已指向 **0.2.2-rc.1**（11-04 发布）。这次是 **minor 跳跃**（不是补丁级），因此重跑了完整验证矩阵。
+
+### 版本面
+
+| 项 | 0.2.1-rc.5 | 0.2.2-rc.1 |
+|---|---|---|
+| `@deepseek-ai/cordis` | 4.0.5 | **4.1.0**（minor） |
+| `schemastery` | 3.18.5 | 3.19.0（minor） |
+| Session format | v4 | **v4（未变）** |
+| 包数量 | 306 | 331（+25：action-cards、context-menu、forge/liveshare、message-quotes、tool-executor 等；移除 1 个） |
+| 插件闸门 / v4 source 准入 / settings API | — | 全部未变（`installSection` 仍不存在，`SettingsForms` 方法集相同） |
+| 我方插件 peer `^0.1.5-rc.1 \|\| ^0.2.0-rc.2` | 通过 | **通过**（`cordis ^4.0.4` 也接受 4.1.0，`schemastery ^3.18.4` 接受 3.19.0） |
+
+### 结论：可以平滑升级，且**顺带修好了 60 个坏会话**
+
+会话迁移干跑（886 个会话目录）：
+
+| 版本 | 通过 | 失败 | 失败类别 |
+|---|---|---|---|
+| 0.2.1-rc.2 之前 | 684/750 | 66 | 57+2+1 × `subagent/descriptor … version 2`，5 × turn 括号，1 × turn 顺序 |
+| **0.2.2-rc.1** | **880/886** | **6** | 仅剩 5 个 turn 括号 + 1 个 turn 顺序 |
+
+原因：0.2.2 把 v0→v1 的 descriptor 白名单从「仅 3」放宽为 `SUBAGENT_DESCRIPTOR_VERSIONS = [1, 2, 3]`
+（`dsh-session-format-v0-to-v1`），所以历史上带 descriptor v1/v2 的 subagent 日志现在能迁移了。
+**那 60 个此前「今天也打不开」的会话，升级后反而可读**——这是净收益，不需要任何预处理。
+
+剩余 6 个即之前评估里点名的 5 个 subagent（turn 未闭合，v3 容忍、v4 严格）+ 1 个 turn 顺序问题，与 0.2.1 表现一致。
+
+### 实弹验证（真实场景：宿主 0.2.2 + 插件解析 cordis 4.1.0）
+
+第一次测试有个方法论问题：隔离 home 的插件农场仍指向 rc.5 的 cordis 4.0.5，会掩盖 4.1.0 的兼容问题。
+把 243 个农场符号链接重指向 0.2.2 树后重测：
+
+- `web --dump-config`：stderr **0 字节**，四插件全部入选，seam `http-direct` / `deepseek-direct`；
+- `dsh web` 启动无告警；
+- 客户端清单含 `dsh-last-turn-delete`（74 个条目）；
+- 冷会话 Remote：`lastTurnDelete/tail` → `{"kind":"message","messageId":"ecef79a7-…","running":false}`；
+  `lastTurnDelete/deleted` → 正确列出旧形态标记；
+- `web-direct` 在 cordis 4.1.0 下注册并被选中，真实 `fetch https://example.com` → **200**；
+- 标记数据面（`scripts/plugin-v4-roundtrip-check.mjs`）：新形态严格冷读通过，旧形态编码即被拒，读取端四种形态全认。
+
+### 需要留意但不阻塞的两点
+
+1. **`dsh-client-ui-primitives` 在 npm 安装树里不存在**（rc.5 与 0.2.2 都一样）：它由客户端模块运行时提供（client bundle 里 `require` 它，但 `@deepseek-ai/dsh` 不依赖、也不落盘）。
+   我们的客户端只在 `typeof Primitives.IconTrashOutline16 === "function"` 时用它，0.2.x 已无该导出 → 一直走自绘 SVG 兜底。**按钮不受影响，只是图标非原生**。
+2. **`dsh-workspace-sort` 本地是 0.1.0，npm 上是 0.1.1**：无 `dsh-*` peer，功能无关版本，可选升级。
+
+### 升级步骤
+
+```bash
+export PATH="/Users/duankaiqiang/.nvm/versions/node/v26.5.0/bin:$PATH"
+cp -R ~/.dsh/profiles ~/.dsh/profiles.bak-$(date +%Y%m%d)      # 配置备份
+ls ~/.dsh/settings.yaml 2>/dev/null                            # 必须不存在（filesync 已修复）
+npm i -g @deepseek-ai/dsh@0.2.2-rc.1
+dsh --version                                                  # 期望 0.2.2-rc.1
+dsh web --dump-config 2>&1 >/dev/null | grep -i "skipping\|did not activate"   # 应无输出
+bash ~/.dsh/restart-dsh-web.sh 20                              # 换进程（脚本已含 settings 防护）
+bash ~/.dsh/verify-rc5.sh                                      # 重连后验收
+```
+
+会话数据无需额外操作；那 60 个原本打不开的 subagent 会话会在升级后可读。
+
+---
+
+## 15. 复评：0.2.2-rc.1 → 0.3.0-rc.2（2026-12-15）—— **不能无缝升级**
+
+`latest` / `next` 都指向 **0.3.0-rc.2**（12-14 发布），本机是 0.2.2-rc.1。这次是 **major 版**（0.2 → 0.3），
+中途还有 0.2.2-rc.3..rc.5、0.2.3-alpha.1..4、0.3.0-alpha.1、0.3.0-rc.1。
+
+### 结论：**不能**——有两道硬阻塞，需要先改插件
+
+| # | 阻塞 | 影响 |
+|---|---|---|
+| 1 | **`foldSurface` 从 `@deepseek-ai/dsh-session` 移走**到新包 `@deepseek-ai/dsh-session-store` | `dsh-last-turn-delete` **import 即失败**（实测 `SyntaxError: The requested module '@deepseek-ai/dsh-session' does not provide an export named 'foldSurface'`），整个插件不加载、并让 `dsh web` **startup failed** |
+| 2 | **peer 闸门**：`^0.1.5-rc.1 \|\| ^0.2.0-rc.2` 不匹配 0.3.0-rc.2 | `dsh-last-turn-delete` 与 `dsh-web-direct` 被 `skipping profile bundle` 直接跳过（0.3.0 新增：`engines.dsh` 也会取代 peer 作为判定，但两者优先级以 `engines.dsh` 为准；我们没写这个字段 → 回落到 peer） |
+
+**两者叠加**：先撞 peer 闸门（插件被扫掉），即使手动放行（改 peer / allow-version），下一关是 `foldSurface` 的 import 崩溃。
+
+### 版本面
+
+| 项 | 0.2.2-rc.1 | 0.3.0-rc.2 |
+|---|---|---|
+| `cordis` | 4.1.0 | **4.2.0** |
+| `schemastery` | 3.19.0 | 3.20.0 |
+| Session format | v4 | **v4（未变）** |
+| 包数量 | 330 | 389（+59 / 移除 13：如 dsh-client-ui-settings-plugins、dsh-tool-executor-*、dsh-experimental-agent-team 等改名重组） |
+| 新增 | — | `dsh-session-store`（新）、`dsh-session-persistence-sqlite`、`dsh-session-data`/`-data-persisted`、`dsh-agent-team`、`dsh-client-ui-primitives`（**0.2.x 里没有、现在有了**）等 |
+| 默认持久化 | jsonl | **jsonl（未变）**，sqlite 是可选包，非默认 |
+
+### 逐项核过的契约（0.3.0 上仍然成立）
+
+- 闸门 `evaluatePluginCompatibility` 仍在（新增 `engines.dsh` 分支，优先于 peer）；
+- v4 source 准入仍拒 `kind:"plugin"` 包装（`producer-owned source kind`）；
+- `settings.installSection` 仍然不存在（`SettingsForms` 方法集完全一样）；
+- `dsh-storage-domain`（defineDomain/domainTable）、`dsh-typert-protocol`（Remote/TypertRemoteService）、`dsh-web`（WebError + registerFetch/SearchProvider + 配置面）、`dsh-web-fetch-http`（HttpFetchProvider）、`dsh-credentials`（credentialRef）都还在；
+- `ctx.llm.adapters` + `llm/adapters-updated` + `streamWithSnapshot` 仍在（responses-replay-fix 的挂钩有效）；
+- `workspaceRegistry.list()/insertBefore()`、`session/event` 仍在（workspace-sort 有效）；
+- `Remote(name)` 装饰器签名在 0.3.0 改成了 options 形式，但我们的 `markRemoteMethod` 手工模拟仍能正常写入 marker（实测 `remoteMethods()` 可见）；`TypertRemoteService(ctx, key)` 构造签名未变；
+- `Service.init` 仍在；
+- **会话迁移无新增风险**：0.3.0 干跑 1421 个会话 → 1415 通过 / 6 失败，与 0.2.2 **完全一致**（同一批 6 个此前就坏着的）。
+
+### 实弹验证（隔离 home，农场重指向 0.3.0 树 + cordis 4.2.0）
+
+- 原样（peer 未改）：`dump-config` → 两个插件被闸门跳过；① 实测 → 改 peer 后 `dsh web` **startup failed**，
+  `last-turn-delete failed to import … does not provide an export named 'foldSurface'`；
+- 把 `foldSurface` 的 import 改成 `@deepseek-ai/dsh-session-store` 后：`dsh web` 正常启动，
+  客户端清单 95 条（含 `dsh-last-turn-delete`）、冷会话 RPC `lastTurnDelete/tail` 与 `/deleted` 正常；
+- `dsh-web-direct` 在 0.3.0 + cordis 4.2.0 下 **apply ok**：注册并被选中，真实 `fetch https://example.com` **200** → 除 peer 外无需改代码；
+- `responses-replay-fix` 与 `workspace-sort` 的 API 面仍在（仅随闸门被挡）。
+
+### 要升级需要做的最小改动（约 10 行）
+
+1. `dsh-last-turn-delete`：`import { foldSurface } from "@deepseek-ai/dsh-session"` → `…/dsh-session-store`；
+   并新增 peer `@deepseek-ai/dsh-session-store: ^0.3.0-rc.2`；
+2. 三个有 `dsh-*` peer 的插件：peer 范围加 `|| ^0.3.0-rc.2`（保持 0.1.5/0.2 兼容可写 `^0.1.5-rc.1 || ^0.2.0-rc.1 || ^0.3.0-rc.2`）；
+3. bump：`dsh-last-turn-delete`（仓库里已是 0.1.3 但**没发布**）、`dsh-web-direct`、`dsh-responses-replay-fix`；
+   `dsh-workspace-sort` 0.1.1 仓库有、本机还是 0.1.0（可选）；
+4. 重跑 `scripts/plugin-v4-roundtrip-check.mjs` / `session-migration-dry-run.mjs` 与真实 boot 验证（改完已有脚本可复用）。
+
+### 顺带发现
+
+- **0.3.0 终于带上了 `dsh-client-ui-primitives`**（0.2.x 安装树里没有）。我们客户端用 `IconTrashOutline16`
+  做条件判断（0.2.x 走兜底 SVG）；0.3.0 的 primitives 是否导出这个旧名字需再核对（源码里 `IconTrashOutlineRegular` 之类）。
+- **本机 `dsh-last-turn-delete` 装的是 0.1.2，仓库 0.1.3 未发布**；升级前应先发版，否则 npm 上拉不到 0.1.3。
+
+---
+
+## 16. 落地：0.3.0-rc.2 适配改动（2026-12-15）
+
+按 §15 的清单做了最小改动，并已在 0.3.0 与 0.2.2 两条线上实弹验证。
+
+### 改了什么
+
+| 文件 | 改动 |
+|---|---|
+| `plugins/dsh-last-turn-delete/lib/index.js` | 删掉静态 `import { foldSurface } from "@deepseek-ai/dsh-session"`；改为**动态解析**：先 `import("@deepseek-ai/dsh-session-store")`（0.3.0），失败再 `import("@deepseek-ai/dsh-session")`（≤0.2.x）。**不加 `dsh-session-store` 到 peer**——0.2.x 没有这个包，peer 写了会被闸门判 unmet 而整包被挡。|
+| `plugins/dsh-last-turn-delete/lib/index.test.mjs` | `Session` 同样用动态 fallback（0.3.0 里 `Session` 也随 `foldSurface` 搬去 `dsh-session-store`）|
+| 3 个插件的 `package.json` | `dsh-*` peer 范围 → `^0.1.5-rc.1 \|\| ^0.2.0-rc.2 \|\| ^0.3.0-rc.1`；`dsh-web-direct` version → 0.1.3；`dsh-last-turn-delete` 沿用已未发布的 0.1.3 |
+| `pnpm-lock.yaml` | 仅 specifier 随之变更，无版本变化 |
+
+> 为什么用 `^0.3.0-rc.1` 而不是 `^0.3.0-rc.2`：`^0.3.0-rc.2` 不匹配 `0.3.0-rc.1`（pre-release range 语义），
+> 写 rc.1 能同时接受 0.3.0-rc.1 / rc.2 与正式 0.3.0。0.1.5/0.2.x 两段保持不变，向后兼容。
+> `@deepseek-ai/cordis ^4.0.4` 对 4.2.0 仍满足、`schemastery ^3.18.4` 对 3.20.0 仍满足，无需改。
+
+`dsh-responses-replay-fix` 无 `dsh-*` peer → 不被闸门挡，未改动，版本不 bump。
+`dsh-workspace-sort` 无 peer、API 未变，未改动。
+
+### 验证（改完后的隔离实跑）
+
+| 场景 | 结果 |
+|---|---|
+| `pnpm test` | 四个包全绿：dsh-last-turn-delete 21、web-direct 18、responses 27、workspace-sort 3 |
+| **0.3.0-rc.2** 组合 | `web --dump-config` stderr 0 字节，四插件全入选，seam = `http-direct`/`deepseek-direct` |
+| **0.3.0-rc.2** 启动 | 无告警；客户端清单 95 条含 `dsh-last-turn-delete`；冷会话 `lastTurnDelete/tail`、`/deleted` 正常 |
+| **0.3.0-rc.2** web-direct | apply ok，注册并选中，真实 `fetch https://example.com` → **200** |
+| **0.2.2-rc.1** 回退路径 | `dump-config` stderr 空，四插件入选；启动 OK，冷会话 `tail` 正常（动态 import 回落到 `dsh-session`）|
+
+### 发布
+
+`dsh-last-turn-delete@0.1.3`、`dsh-web-direct@0.1.3` 需要经 CI（OIDC trusted publishing）发布：
+commit + push 到 main 触发 `publish.yml`（会跳过已发布的版本）。之后升级：
+`npm i -g @deepseek-ai/dsh@0.3.0-rc.2` → `dsh plugin --profile web install` → 重启。

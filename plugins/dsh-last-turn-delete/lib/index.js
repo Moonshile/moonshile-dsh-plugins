@@ -36,6 +36,7 @@ import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { z } from "zod";
 import {
 	collectDeletedMessages,
+	deletionMarkerCoordinates,
 	deletionMarkerEvent,
 	findTailDeletionTarget,
 	newestDeletable,
@@ -236,8 +237,10 @@ class LastTurnDeleteService extends TypertRemoteService {
 	 */
 	appendLegacyMarkerUpgrades(session) {
 		const seqs = this.legacyMarkerSeqs(session);
+		if (seqs.length === 0) return 0;
+		const events = session.snapshotEvents();
 		for (const seq of seqs) {
-			const marker = deletionMarkerEvent(randomUUID());
+			const marker = deletionMarkerEvent(randomUUID(), deletionMarkerCoordinates(events, [seq]));
 			session.append(marker.type, marker.data, {
 				surfaceOp: { op: "replace", startSeq: seq, endSeq: seq },
 				sourceEventSeqs: [seq]
@@ -299,7 +302,10 @@ class LastTurnDeleteService extends TypertRemoteService {
 						currentMessageId: target.currentMessageId
 					});
 				}
-				const marker = deletionMarkerEvent(randomUUID());
+				const marker = deletionMarkerEvent(
+					randomUUID(),
+					deletionMarkerCoordinates(session.snapshotEvents(), target.shadowedSeqs)
+				);
 				session.append(marker.type, marker.data, {
 					surfaceOp: { op: "replace", startSeq: target.startSeq, endSeq: target.endSeq },
 					sourceEventSeqs: target.shadowedSeqs

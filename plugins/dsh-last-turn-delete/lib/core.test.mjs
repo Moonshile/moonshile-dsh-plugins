@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { deriveEventMessage, foldSurface, Session } from "@deepseek-ai/dsh-session";
 import {
 	PKG_NAME,
+	deletionMarkerCoordinates,
 	deletionMarkerEvent,
 	deletionMarkerSource,
 	isDeleteMarker,
@@ -199,6 +200,24 @@ test("legacy textual markers can be replaced without changing deletion history",
 		.filter((message) => message !== null);
 	assert.deepEqual(visible.map((message) => message.id), ["new"]);
 	assert.deepEqual(collectDeletedMessages(events), [{ messageId: "old", seq: 0 }]);
+});
+
+test("deletion markers carry the turn/step coordinates format v4 requires", () => {
+	// dsh-session-format-v3-to-v4 rejects a developer/message data record
+	// without positive turn/step ("developer/message turn must be a
+	// non-negative safe integer"). The marker takes the shadowed turn's numbers.
+	const events = [userMessage(0, "old"), assistantMessage(1, 4, 7)];
+	assert.deepEqual(deletionMarkerCoordinates(events, [0, 1]), { turn: 4, step: 7 });
+	// A span whose only event is the bare user message has no coordinate: fall
+	// back to the last numeric coordinate in the whole log.
+	assert.deepEqual(deletionMarkerCoordinates(events, [0]), { turn: 4, step: 7 });
+	// No coordinate anywhere: the smallest positive pair keeps the record valid.
+	assert.deepEqual(deletionMarkerCoordinates([userMessage(0, "old")], [0]), { turn: 1, step: 1 });
+	const marker = deletionMarkerEvent("m1", { turn: 4, step: 7 });
+	assert.deepEqual(marker.data.turn, 4);
+	assert.deepEqual(marker.data.step, 7);
+	assert.equal(Number.isSafeInteger(marker.data.turn) && marker.data.turn > 0, true);
+	assert.equal(Number.isSafeInteger(marker.data.step) && marker.data.step > 0, true);
 });
 
 test("isDeleteMarker / marker message identity round-trip", () => {

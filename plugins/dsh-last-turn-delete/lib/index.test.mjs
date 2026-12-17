@@ -43,6 +43,9 @@ test("delete RPC keeps its marker out of the next live Session model request", a
 	assert.equal(result.ok, true);
 	assert.equal(session.snapshotEvents()[1].type, "developer/message");
 	assert.deepEqual(session.snapshotEvents()[1].data.message.content, []);
+	// Format v4 rejects a developer/message without positive turn/step.
+	assert.equal(Number.isSafeInteger(session.snapshotEvents()[1].data.turn), true);
+	assert.equal(Number.isSafeInteger(session.snapshotEvents()[1].data.step), true);
 	appendUser(session, "new", "帮我生成一个打工小强头像");
 	assert.deepEqual(session.deriveMessages().map((message) => message.id), ["new"]);
 });

@@ -218,11 +218,57 @@ export function deletionMarkerMessage(messageId) {
 	};
 }
 
+/**
+ * Format-valid turn/step coordinates for a deletion marker.
+ *
+ * Session format v4 requires every `developer/message` data record to carry
+ * positive `turn` and `step` numbers (`assertV4DeveloperData` →
+ * `sessionFormatCount(data.turn, "developer/message turn")`). The marker is a
+ * surface replacement that never derives to a model message, so the numbers
+ * carry no model meaning — they only have to be the coordinates of the turn
+ * being deleted.
+ *
+ * The shadowed range holds the deleted user message (no turn field) and its
+ * replies (assistant/message, tool/result: both carry turn/step). Take the
+ * first numeric coordinate in the range. When the range has none (a turn that
+ * never reached a step), fall back to the last numeric coordinate anywhere in
+ * the log; when the log has none either, use `{ turn: 1, step: 1 }`.
+ * @param events - durable events in seq order.
+ * @param shadowedSeqs - the seqs the marker's surface replacement shadows.
+ * @returns positive `{ turn, step }` coordinates for the marker data.
+ */
+export function deletionMarkerCoordinates(events, shadowedSeqs = []) {
+	const coordinateOf = (event) => {
+		const turn = event?.data?.turn;
+		const step = event?.data?.step;
+		if (typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 1) return null;
+		return {
+			turn,
+			step: typeof step === "number" && Number.isSafeInteger(step) && step >= 1 ? step : 1
+		};
+	};
+	for (const seq of shadowedSeqs) {
+		const found = coordinateOf(events?.[seq]);
+		if (found !== null) return found;
+	}
+	if (Array.isArray(events)) {
+		for (let index = events.length - 1; index >= 0; index -= 1) {
+			const found = coordinateOf(events[index]);
+			if (found !== null) return found;
+		}
+	}
+	return { turn: 1, step: 1 };
+}
+
 /** Wrap a marker payload with its durable Session event type and data shape. */
-export function deletionMarkerEvent(messageId) {
+export function deletionMarkerEvent(messageId, coordinates = { turn: 1, step: 1 }) {
 	return {
 		type: "developer/message",
-		data: { message: deletionMarkerMessage(messageId) }
+		data: {
+			turn: coordinates.turn,
+			step: coordinates.step,
+			message: deletionMarkerMessage(messageId)
+		}
 	};
 }
 

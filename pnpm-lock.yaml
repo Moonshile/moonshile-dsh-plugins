@@ -26,12 +26,6 @@ importers:
         specifier: ^4.4.3
         version: 4.5.4
 
-  plugins/dsh-responses-replay-fix:
-    dependencies:
-      '@deepseek-ai/schemastery':
-        specifier: ^3.18.4
-        version: 3.18.4
-
   plugins/dsh-web-direct:
     dependencies:
       '@deepseek-ai/dsh-credentials':

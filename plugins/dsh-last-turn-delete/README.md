@@ -48,20 +48,22 @@ browser (client half)
 host (lib/index.js, lastTurnDelete Remote service)
   delete            agent.runMaintenance (idle-only, serialized with the driver)
                     session.surface.nodes → last on-surface user message
+                    open a maintenance turn/step when the previous turn already closed
                     session.append("developer/message", empty marker, {
                       surfaceOp: { op: "replace", start, end },
                       sourceEventSeqs: shadowed
-                    }) + ctx.sessions.flush()   ← an empty marker replaces the span
+                    }) → close the maintenance step/turn
+                    + ctx.sessions.flush()   ← an empty marker replaces the span
   deleteCompact     newest failed /compact group → sidecar record
   tail / deleted    while idle, first upgrade legacy textual markers one-for-one,
                     then return the newest deletable item + running / deleted ids
 ```
 
-Host-authoritative answers travel back over `lastTurnDelete/tail`: the newest deletable item (`{kind: "message", messageId}` / `{kind: "compact", commandId}` / `{kind: null}`) plus `running`. The marker is an empty `developer/message`: it preserves surface replacement topology, but DSH filters it while deriving model input, so the marker itself never becomes a later instruction. Session format v4 requires every `developer/message` data record to carry positive `turn` and `step` numbers (its validator rejects a message without them: `developer/message turn must be a non-negative safe integer`), so the marker copies the coordinates of the turn it shadows (the first numeric `turn`/`step` in the shadowed span, else the last in the log). Textual `user/message` markers written by early releases still restore deletion history and are replaced one-for-one by append-only upgrade events when the live agent is idle; durable logs are not rewritten. Pure selection and marker logic lives in `lib/core.js` with no DSH runtime dependency, while tests exercise the real Session fold and message-derivation path. The marker uses the plugin's own `source` identity so compaction checkpoints are never mistaken for deletions. All button/popover styling is inline on created nodes — injected `<style>` blocks are managed by the host module system and cannot be relied on.
+Host-authoritative answers travel back over `lastTurnDelete/tail`: the newest deletable item (`{kind: "message", messageId}` / `{kind: "compact", commandId}` / `{kind: null}`) plus `running`. The marker is an empty `developer/message`: it preserves surface replacement topology, but DSH filters it while deriving model input, so the marker itself never becomes a later instruction. Session format v4 validates every `developer/message` against the currently open turn and step, not only against positive coordinates. Because deletion and legacy-marker upgrade normally run after the model's turn has ended, the plugin opens a maintenance turn/step around the marker writes (or reuses an already-open step) and closes it afterwards; the marker carries those open coordinates. Textual `user/message` markers written by early releases still restore deletion history and are replaced one-for-one by append-only upgrade events when the live agent is idle; durable logs are not rewritten. Pure selection and marker logic lives in `lib/core.js` with no DSH runtime dependency, while tests exercise the real Session fold and message-derivation path. The marker uses the plugin's own `source` identity so compaction checkpoints are never mistaken for deletions. All button/popover styling is inline on created nodes — injected `<style>` blocks are managed by the host module system and cannot be relied on.
 
 ## Compatibility
 
-DeepSeek Harness **0.1.5-rc.1+** and **0.2.0-rc.x** (`peerDependencies` declares both lines; DSH 0.2 enforces that range before loading a bundle).
+DeepSeek Harness **0.1.5-rc.1+**, **0.2.0-rc.x**, and **0.3.0-rc.x** (`peerDependencies` declares all three lines; DSH 0.2+ enforces that range before loading a bundle).
 
 Session format **v3 and v4**. The marker's message source is the producer-owned kind `plugin:dsh-last-turn-delete` — v4 refuses the retired `{ kind: "plugin", plugin }` wrapper at encode time, and the v3→v4 migration rewrites that wrapper to exactly this spelling. The reader accepts both, so deletions made before the upgrade stay deleted afterwards.
 

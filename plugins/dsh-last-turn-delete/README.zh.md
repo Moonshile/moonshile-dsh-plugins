@@ -48,20 +48,22 @@ dsh plugin --profile web add dsh-last-turn-delete
 宿主（lib/index.js，lastTurnDelete Remote 服务）
   delete            agent.runMaintenance（仅空闲、与 driver 串行）
                     session.surface.nodes → 最后一个 on-surface 用户消息
+                    上一轮已结束时先打开一个维护 turn/step
                     session.append("developer/message", 空 marker, {
                       surfaceOp: { op: "replace", start, end },
                       sourceEventSeqs: shadowed
-                    }) + ctx.sessions.flush()   ← 该段被空占位替换
+                    }) → 关闭维护 step/turn
+                    + ctx.sessions.flush()   ← 该段被空占位替换
   deleteCompact     最新失败 /compact 组 → 侧表记录
   tail / deleted    空闲时先把旧版文字占位一对一升级为空占位，再返回：
                     最新可删项 + running / 已删除消息 + 已遗忘 compact id
 ```
 
-宿主权威结果通过 `lastTurnDelete/tail` 回传：最新可删项（`{kind: "message", messageId}` / `{kind: "compact", commandId}` / `{kind: null}`）外加 `running`。占位使用空内容的 `developer/message`：它保留 surface 的替换关系，但 DSH 派生模型输入时会将其过滤，因此占位自身不会成为后续指令。Session 格式 v4 要求每条 `developer/message` 的 data 都带正整数的 `turn` 和 `step`（校验器在缺失时报 `developer/message turn must be a non-negative safe integer`），因此占位沿用被它遮蔽的那一轮的坐标（被遮蔽 span 里第一个数字化的 `turn`/`step`，否则取日志中最后一个）。早期版本写入的文字 `user/message` 占位仍用于恢复删除记录，并会在 live agent 空闲时通过新的事件一对一替换为空占位，原始日志不改写。纯选取与标记逻辑在 `lib/core.js`（不依赖 DSH 运行时）；测试通过真实 Session 折叠与派生路径验证模型上下文。标记使用插件自己的 `source` 身份，因此不会把 compact 检查点误判为删除。按钮与气泡全部使用创建节点上的内联样式——注入的 `<style>` 由宿主模块系统接管、不可依赖。
+宿主权威结果通过 `lastTurnDelete/tail` 回传：最新可删项（`{kind: "message", messageId}` / `{kind: "compact", commandId}` / `{kind: null}`）外加 `running`。占位使用空内容的 `developer/message`：它保留 surface 的替换关系，但 DSH 派生模型输入时会将其过滤，因此占位自身不会成为后续指令。Session 格式 v4 不仅要求 `developer/message` 带有正整数的 `turn` 和 `step`，还会校验它们对应当前打开中的 turn 和 step。删除和旧占位升级通常发生在模型回合结束之后，所以插件会在写入占位前打开一个维护 turn/step（或复用已经打开的 step），写完后关闭；占位记录这组打开中的坐标。早期版本写入的文字 `user/message` 占位仍用于恢复删除记录，并会在 live agent 空闲时通过新的事件一对一替换为空占位，原始日志不改写。纯选取与标记逻辑在 `lib/core.js`（不依赖 DSH 运行时）；测试通过真实 Session 折叠与派生路径验证模型上下文。标记使用插件自己的 `source` 身份，因此不会把 compact 检查点误判为删除。按钮与气泡全部使用创建节点上的内联样式——注入的 `<style>` 由宿主模块系统接管、不可依赖。
 
 ## 兼容性
 
-DeepSeek Harness **0.1.5-rc.1+** 与 **0.2.0-rc.x**（`peerDependencies` 同时声明两条线；DSH 0.2 加载 bundle 前会强制校验该范围）。
+DeepSeek Harness **0.1.5-rc.1+**、**0.2.0-rc.x** 与 **0.3.0-rc.x**（`peerDependencies` 同时声明三条线；DSH 0.2+ 加载 bundle 前会强制校验该范围）。
 
 会话格式 **v3 与 v4**。标记消息的 source 使用生产者自有 kind `plugin:dsh-last-turn-delete`——v4 会在**编码阶段**拒绝旧的 `{ kind: "plugin", plugin }` 包装，而 v3→v4 迁移正好把旧包装改写成这个拼写。读取端两种都认，因此升级前做过的删除在升级后依然保持删除。
 

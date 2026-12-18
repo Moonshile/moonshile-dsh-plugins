@@ -219,45 +219,77 @@ export function deletionMarkerMessage(messageId) {
 }
 
 /**
- * Format-valid turn/step coordinates for a deletion marker.
+ * Resolve a lifecycle-valid turn/step for appending deletion markers and the
+ * boundary events needed to open and close it.
  *
- * Session format v4 requires every `developer/message` data record to carry
- * positive `turn` and `step` numbers (`assertV4DeveloperData` →
- * `sessionFormatCount(data.turn, "developer/message turn")`). The marker is a
- * surface replacement that never derives to a model message, so the numbers
- * carry no model meaning — they only have to be the coordinates of the turn
- * being deleted.
+ * Session format v4 validates every `developer/message` against the currently
+ * open turn and step, not merely against positive coordinates. A deletion is
+ * normally requested after the model has finished its turn, so reusing the
+ * deleted turn's numbers produces an invalid log. Reuse an already-open step
+ * when one exists; otherwise open a maintenance step (and, when no turn is
+ * open, a new turn) that the caller closes after writing its markers.
  *
- * The shadowed range holds the deleted user message (no turn field) and its
- * replies (assistant/message, tool/result: both carry turn/step). Take the
- * first numeric coordinate in the range. When the range has none (a turn that
- * never reached a step), fall back to the last numeric coordinate anywhere in
- * the log; when the log has none either, use `{ turn: 1, step: 1 }`.
  * @param events - durable events in seq order.
- * @param shadowedSeqs - the seqs the marker's surface replacement shadows.
- * @returns positive `{ turn, step }` coordinates for the marker data.
+ * @returns `{ turn, step, startTurn, startStep, endStep, endTurn }`.
  */
-export function deletionMarkerCoordinates(events, shadowedSeqs = []) {
-	const coordinateOf = (event) => {
-		const turn = event?.data?.turn;
-		const step = event?.data?.step;
-		if (typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 1) return null;
-		return {
-			turn,
-			step: typeof step === "number" && Number.isSafeInteger(step) && step >= 1 ? step : 1
-		};
-	};
-	for (const seq of shadowedSeqs) {
-		const found = coordinateOf(events?.[seq]);
-		if (found !== null) return found;
-	}
+export function deletionMarkerScope(events = []) {
+	let openTurn = null;
+	let openStep = null;
+	let maxTurn = 0;
+	let nextStep = 1;
 	if (Array.isArray(events)) {
-		for (let index = events.length - 1; index >= 0; index -= 1) {
-			const found = coordinateOf(events[index]);
-			if (found !== null) return found;
+		for (const event of events) {
+			const data = event?.data;
+			if (event?.type === "turn/start"
+				&& Number.isSafeInteger(data?.turn) && data.turn >= 1) {
+				openTurn = data.turn;
+				openStep = null;
+				maxTurn = Math.max(maxTurn, data.turn);
+				nextStep = 1;
+			} else if (event?.type === "step/start"
+				&& Number.isSafeInteger(data?.step) && data.step >= 1) {
+				openStep = data.step;
+				nextStep = Math.max(nextStep, data.step + 1);
+			} else if (event?.type === "step/end") {
+				if (Number.isSafeInteger(data?.step) && data.step >= 1) {
+					nextStep = Math.max(nextStep, data.step + 1);
+				}
+				openStep = null;
+			} else if (event?.type === "turn/end"
+				&& (openTurn === null || data?.turn === openTurn)) {
+				openTurn = null;
+				openStep = null;
+			}
 		}
 	}
-	return { turn: 1, step: 1 };
+	if (openTurn === null) {
+		return {
+			turn: maxTurn + 1,
+			step: 1,
+			startTurn: true,
+			startStep: true,
+			endStep: true,
+			endTurn: true
+		};
+	}
+	if (openStep === null) {
+		return {
+			turn: openTurn,
+			step: nextStep,
+			startTurn: false,
+			startStep: true,
+			endStep: true,
+			endTurn: false
+		};
+	}
+	return {
+		turn: openTurn,
+		step: openStep,
+		startTurn: false,
+		startStep: false,
+		endStep: false,
+		endTurn: false
+	};
 }
 
 /** Wrap a marker payload with its durable Session event type and data shape. */

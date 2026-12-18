@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { deriveEventMessage, foldSurface, Session } from "@deepseek-ai/dsh-session";
 import {
 	PKG_NAME,
-	deletionMarkerCoordinates,
 	deletionMarkerEvent,
+	deletionMarkerScope,
 	deletionMarkerSource,
 	isDeleteMarker,
 	findTailDeletionTarget,
@@ -202,22 +202,60 @@ test("legacy textual markers can be replaced without changing deletion history",
 	assert.deepEqual(collectDeletedMessages(events), [{ messageId: "old", seq: 0 }]);
 });
 
-test("deletion markers carry the turn/step coordinates format v4 requires", () => {
-	// dsh-session-format-v3-to-v4 rejects a developer/message data record
-	// without positive turn/step ("developer/message turn must be a
-	// non-negative safe integer"). The marker takes the shadowed turn's numbers.
-	const events = [userMessage(0, "old"), assistantMessage(1, 4, 7)];
-	assert.deepEqual(deletionMarkerCoordinates(events, [0, 1]), { turn: 4, step: 7 });
-	// A span whose only event is the bare user message has no coordinate: fall
-	// back to the last numeric coordinate in the whole log.
-	assert.deepEqual(deletionMarkerCoordinates(events, [0]), { turn: 4, step: 7 });
-	// No coordinate anywhere: the smallest positive pair keeps the record valid.
-	assert.deepEqual(deletionMarkerCoordinates([userMessage(0, "old")], [0]), { turn: 1, step: 1 });
-	const marker = deletionMarkerEvent("m1", { turn: 4, step: 7 });
-	assert.deepEqual(marker.data.turn, 4);
-	assert.deepEqual(marker.data.step, 7);
-	assert.equal(Number.isSafeInteger(marker.data.turn) && marker.data.turn > 0, true);
-	assert.equal(Number.isSafeInteger(marker.data.step) && marker.data.step > 0, true);
+test("deletionMarkerScope: opens and closes a maintenance turn after completed work", () => {
+	assert.deepEqual(deletionMarkerScope([]), {
+		turn: 1,
+		step: 1,
+		startTurn: true,
+		startStep: true,
+		endStep: true,
+		endTurn: true
+	});
+	const closed = [
+		{ type: "turn/start", data: { turn: 1 } },
+		{ type: "step/start", data: { turn: 1, step: 1 } },
+		{ type: "step/end", data: { turn: 1, step: 1 } },
+		{ type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+		{ type: "turn/start", data: { turn: 2 } },
+		{ type: "step/start", data: { turn: 2, step: 1 } },
+		{ type: "step/start", data: { turn: 2, step: 2 } },
+		{ type: "step/end", data: { turn: 2, step: 2 } },
+		{ type: "turn/end", data: { turn: 2, reason: { kind: "completed" } } }
+	];
+	assert.deepEqual(deletionMarkerScope(closed), {
+		turn: 3,
+		step: 1,
+		startTurn: true,
+		startStep: true,
+		endStep: true,
+		endTurn: true
+	});
+});
+
+test("deletionMarkerScope: reuses an open step or opens the next step in an open turn", () => {
+	assert.deepEqual(deletionMarkerScope([
+		{ type: "turn/start", data: { turn: 4 } },
+		{ type: "step/start", data: { turn: 4, step: 2 } }
+	]), {
+		turn: 4,
+		step: 2,
+		startTurn: false,
+		startStep: false,
+		endStep: false,
+		endTurn: false
+	});
+	assert.deepEqual(deletionMarkerScope([
+		{ type: "turn/start", data: { turn: 4 } },
+		{ type: "step/start", data: { turn: 4, step: 2 } },
+		{ type: "step/end", data: { turn: 4, step: 2 } }
+	]), {
+		turn: 4,
+		step: 3,
+		startTurn: false,
+		startStep: true,
+		endStep: true,
+		endTurn: false
+	});
 });
 
 test("isDeleteMarker / marker message identity round-trip", () => {

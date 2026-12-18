@@ -36,8 +36,8 @@ import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { z } from "zod";
 import {
 	collectDeletedMessages,
-	deletionMarkerCoordinates,
 	deletionMarkerEvent,
+	deletionMarkerScope,
 	findTailDeletionTarget,
 	newestDeletable,
 	visibleLegacyDeletionMarkers
@@ -230,6 +230,39 @@ class LastTurnDeleteService extends TypertRemoteService {
 	}
 
 	/**
+	 * Open a lifecycle-valid turn/step for deletion-marker writes and return a
+	 * one-shot closer. Reuses an already-open step so the plugin never closes a
+	 * caller-owned step or turn.
+	 */
+	openDeletionMarkerScope(session) {
+		const scope = deletionMarkerScope(session.snapshotEvents());
+		if (scope.startTurn) session.append("turn/start", { turn: scope.turn });
+		if (scope.startStep) session.append("step/start", { turn: scope.turn, step: scope.step });
+		let closed = false;
+		return {
+			turn: scope.turn,
+			step: scope.step,
+			close() {
+				if (closed) return;
+				closed = true;
+				if (scope.endStep) session.append("step/end", { turn: scope.turn, step: scope.step });
+				if (scope.endTurn) {
+					session.append("turn/end", {
+						turn: scope.turn,
+						reason: { kind: "completed" }
+					});
+				}
+			}
+		};
+	}
+
+	/** Append one empty developer marker inside an already-open marker scope. */
+	appendDeletionMarker(session, scope, messageId, surfaceOp, sourceEventSeqs) {
+		const marker = deletionMarkerEvent(messageId, { turn: scope.turn, step: scope.step });
+		session.append(marker.type, marker.data, { surfaceOp, sourceEventSeqs });
+	}
+
+	/**
 	 * Replace every visible textual marker one-for-one with an empty developer
 	 * marker. The original events stay durable, and the original marker still
 	 * supplies collectDeletedMessages with the deleted user turn.
@@ -238,13 +271,17 @@ class LastTurnDeleteService extends TypertRemoteService {
 	appendLegacyMarkerUpgrades(session) {
 		const seqs = this.legacyMarkerSeqs(session);
 		if (seqs.length === 0) return 0;
-		const events = session.snapshotEvents();
-		for (const seq of seqs) {
-			const marker = deletionMarkerEvent(randomUUID(), deletionMarkerCoordinates(events, [seq]));
-			session.append(marker.type, marker.data, {
-				surfaceOp: { op: "replace", startSeq: seq, endSeq: seq },
-				sourceEventSeqs: [seq]
-			});
+		const scope = this.openDeletionMarkerScope(session);
+		try {
+			for (const seq of seqs) {
+				this.appendDeletionMarker(session, scope, randomUUID(), {
+					op: "replace",
+					startSeq: seq,
+					endSeq: seq
+				}, [seq]);
+			}
+		} finally {
+			scope.close();
 		}
 		return seqs.length;
 	}
@@ -302,14 +339,16 @@ class LastTurnDeleteService extends TypertRemoteService {
 						currentMessageId: target.currentMessageId
 					});
 				}
-				const marker = deletionMarkerEvent(
-					randomUUID(),
-					deletionMarkerCoordinates(session.snapshotEvents(), target.shadowedSeqs)
-				);
-				session.append(marker.type, marker.data, {
-					surfaceOp: { op: "replace", startSeq: target.startSeq, endSeq: target.endSeq },
-					sourceEventSeqs: target.shadowedSeqs
-				});
+				const scope = this.openDeletionMarkerScope(session);
+				try {
+					this.appendDeletionMarker(session, scope, randomUUID(), {
+						op: "replace",
+						startSeq: target.startSeq,
+						endSeq: target.endSeq
+					}, target.shadowedSeqs);
+				} finally {
+					scope.close();
+				}
 				await this.ctx.sessions.flush(session);
 				return success({
 					sessionId,
